@@ -2,7 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +45,10 @@ type AppModel struct {
 	transcriptReader *transcript.SessionReader
 	transcriptStats  tracker.Summary
 
+	// Memory
+	memories []store.SessionMemory
+	project  string
+
 	// Copy mode
 	copyMode      bool
 	copyBlocks    []string
@@ -67,6 +73,9 @@ func NewAppModel(width, height int) (AppModel, error) {
 		return AppModel{}, err
 	}
 
+	cwd, _ := os.Getwd()
+	project := filepath.Base(cwd)
+
 	return AppModel{
 		width:        width,
 		height:       height,
@@ -76,6 +85,7 @@ func NewAppModel(width, height int) (AppModel, error) {
 		shell:        shell,
 		terminal:     term,
 		shellFocused: true,
+		project:      project,
 	}, nil
 }
 
@@ -169,6 +179,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activeTab = panels.TabStats
 		case "3":
 			m.activeTab = panels.TabMemory
+			if mems, err := store.GetRecentMemories(m.project, 20); err == nil {
+				m.memories = mems
+			}
 		case "4":
 			m.activeTab = panels.TabDiffs
 		case "c":
@@ -344,6 +357,7 @@ func (m AppModel) View() string {
 		CopyBlocks:      m.copyBlocks,
 		CopyInput:       m.copyInput,
 		CopyScroll:      m.copyScroll,
+		Memories:        m.memories,
 		CopyFlash:       m.copyFlash,
 		CopyFlashTime:   m.copyFlashTime,
 	})

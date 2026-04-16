@@ -3,6 +3,7 @@ package panels
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -38,6 +39,9 @@ type State struct {
 	ShellContent    string
 	ShellFocused    bool
 	ShellExited     bool
+
+	// Memory
+	Memories []store.SessionMemory
 
 	// Copy mode
 	CopyMode      bool
@@ -97,7 +101,7 @@ func Render(width, height int, state State) string {
 		case TabStats:
 			body = statsTab(contentW, innerH, state)
 		case TabMemory:
-			body = memoryTab(contentW, innerH)
+			body = memoryTab(contentW, innerH, state.Memories)
 		case TabDiffs:
 			body = renderDiffsTab(contentW, innerH, state.Events, state.DiffIdx, state.DiffScroll, state.DiffFileView)
 		default:
@@ -535,8 +539,59 @@ func flashTopBar(width int, msg string) string {
 
 // ─── memory tab ──────────────────────────────────────────────────────────
 
-func memoryTab(innerW, innerH int) string {
-	return placeholder(innerW, innerH, "memory integration pending — see PLAN.md Phase 4")
+func memoryTab(innerW, innerH int, memories []store.SessionMemory) string {
+	if len(memories) == 0 {
+		return placeholder(innerW, innerH, "no session memories yet — memories appear after your first session ends")
+	}
+
+	title := styles.Primary.Bold(true).Render("Memory")
+	countLabel := styles.Dim.Render(fmt.Sprintf("%d sessions", len(memories)))
+	header := title + "  " + countLabel
+
+	lines := []string{header, ""}
+
+	for _, m := range memories {
+		dur := compactDuration(time.Duration(m.DurationSecs) * time.Second)
+		model := m.Model
+		if model == "" {
+			model = "unknown"
+		}
+		meta := styles.Dim.Render(fmt.Sprintf("%s · %s · %d turns", dur, model, m.Turns))
+		lines = append(lines, "  "+meta)
+
+		if m.FinalSummary != "" {
+			summary := m.FinalSummary
+			if len(summary) > 120 {
+				summary = summary[:120] + "..."
+			}
+			lines = append(lines, "  "+styles.Primary.Render(summary))
+		}
+
+		files := m.ParseFilesTouched()
+		if len(files) > 0 {
+			var display []string
+			for _, f := range files {
+				display = append(display, filepath.Base(f))
+			}
+			fileStr := strings.Join(display, ", ")
+			if len(display) > 5 {
+				fileStr = strings.Join(display[:5], ", ") + fmt.Sprintf(", +%d", len(display)-5)
+			}
+			lines = append(lines, "  "+styles.Dim.Render("Files: "+fileStr))
+		}
+
+		msgs := m.ParseUserMessages()
+		if len(msgs) > 0 {
+			lines = append(lines, "  "+styles.Dim.Render(fmt.Sprintf("Messages: %d captured", len(msgs))))
+		}
+
+		lines = append(lines, "")
+	}
+
+	if len(lines) > innerH {
+		lines = lines[:innerH]
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }
 
 func placeholder(innerW, innerH int, msg string) string {
