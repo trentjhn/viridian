@@ -112,6 +112,24 @@ When architecture questions arise, consult:
 `/Users/t-rawww/AI-Knowledgebase/` — see CLAUDE.md there for pattern recognition rubric.
 Relevant sections already read: context-engineering.md lines 132-204, agentic-engineering.md lines 671-740, building-ai-saas.md (full).
 
+## Gotchas
+
+**Lipgloss resets break full-screen backgrounds.** Lipgloss emits `\x1b[0m`
+(full SGR reset) between every styled span, which clears the background to
+the terminal's native color. Don't try to fix this by wrapping individual
+components with bg prefixes or adding `BorderBackground()` — the resets
+happen *within* the line content. Fix it once at the output boundary:
+replace all `\x1b[0m` in the final rendered frame with
+`\x1b[0;48;2;R;G;Bm` (reset + re-apply background). See `fillBackground()`
+in `internal/ui/panels/layout.go` and `View()` in
+`internal/ui/animation/engine.go`.
+
+**BubbleTea View() has a value receiver — never mutate state there.** Any
+"do once then stop" flag (like centering on a diff anchor) must be consumed
+in `Update()`, not `View()`. View runs on a copy of the model, so mutations
+are silently lost. If a flag appears "sticky" across renders, this is why.
+See `applyCenterScroll()` in `internal/ui/app.go` for the pattern.
+
 ## Session Continuity
 
 Session handoffs live in `.sessions/` at the repo root.
