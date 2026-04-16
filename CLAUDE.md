@@ -133,5 +133,5 @@ See `applyCenterScroll()` in `internal/ui/app.go` for the pattern.
 ## Session Continuity
 
 Session handoffs live in `.sessions/` at the repo root.
-Latest handoff: `.sessions/handoff-2026-04-16-morning.md`
+Latest handoff: `.sessions/handoff-2026-04-16-night.md`
 GitHub: `trentjhn/viridian` (create this — repo not yet on remote)
