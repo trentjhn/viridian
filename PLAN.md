@@ -273,37 +273,54 @@ you see it on real session data.
 
 ---
 
-## Phase 4 — Memory Integration (NOT custom extraction)
+## Phase 4 — Session Memory ✓ DONE
 
-Goal: Surface claude-mem data in the Viridian TUI. Do NOT build a custom memory system.
+Goal: Make Claude Code remember across sessions by extracting conversational context from transcripts and injecting it into future sessions.
 
-**Decision (2026-04-13):** github.com/thedotmack/claude-mem (53k stars, v6.5.0) solves
-session memory far better than anything we could build: hybrid SQLite+ChromaDB search,
-AI compression, progressive 3-layer RAG retrieval, ~10x token savings. Building Phase 4
-from scratch would produce a worse version of something already battle-tested.
+**Decision (2026-04-16):** After studying claude-mem (59k stars), we took a different approach for Stage 1: heuristic extraction from transcripts with no AI calls required. User messages are stored verbatim as the primary memory source. Stage 2 (future) can upgrade to AI-powered extraction without changing the storage/injection architecture.
 
-### What to build instead
+**Architecture:** Two Python hooks (Stop + SessionStart) form the memory pipeline. Stop parses the JSONL transcript at session end and writes a structured session record to SQLite. SessionStart reads recent records and returns them as `additionalContext` in the hook JSON response. The TUI Memory panel reads the same SQLite table.
 
-- Detect if claude-mem is installed (`~/.claude-mem/` or its SQLite path)
-- If present: read recent observations/summaries from claude-mem's SQLite
-- Surface a "Memory" panel in the TUI showing last N facts the user's claude-mem captured
-- No LLM calls, no custom extraction, no `facts` table — just read what's already there
+Design doc: `docs/plans/2026-04-16-session-memory-design.md`
+Implementation plan: `docs/plans/2026-04-16-session-memory-impl.md`
 
-### Step 16 — Probe for claude-mem SQLite location
+### Step 16 — Stop hook (transcript parser + memory writer) [x] (done)
 
-Check common install paths; expose `func ClaudeMemPath() (string, bool)` so the panel can decide whether to render real data or a "not installed" placeholder.
+File: `hooks/stop.py`
+- Parses JSONL transcript at session end
+- Extracts: user messages (>30 chars, capped at 15, truncated to 500), files touched, tool usage, final summary, session metadata
+- Writes structured record to `session_memory` table in SQLite
+- Safety: try/except, always exit 0
 
-### Step 17 — Read-only query for recent observations
+### Step 17 — SessionStart hook (context injection) [x] (done)
 
-Read-only SQL against claude-mem's SQLite. Mirror the shape of `internal/store/reader.go`: a single `GetRecentObservations(n int)` that returns a plain struct slice, no LLM calls.
+File: `hooks/session_start.py`
+- Reads recent session memories from SQLite, scoped by project
+- Formats as `<viridian-memory>` XML with recency weighting
+- Outputs `{"additionalContext": "..."}` JSON for Claude Code injection
+- Most recent session: full detail (summary + user messages + files)
+- Older sessions: progressively less detail
 
-### Step 18 — Add Memory panel to the layout
+### Step 18 — Go memory reader [x] (done)
 
-Hook the observations query into the `panels.TabMemory` renderer. Reuse the Stats panel's key-value alignment for consistency. Active tab highlight via the existing tab strip.
+Files: `internal/store/memory.go`, `internal/store/memory_test.go`
+- `SessionMemory` struct with `ParseFilesTouched()` / `ParseUserMessages()` helpers
+- `GetRecentMemories(project, limit)` — reads from session_memory table
+- 7 tests covering retrieval, filtering, limits, missing DB, JSON parsing
 
-### Step 19 — Graceful no-op when claude-mem is not installed
+### Step 19 — TUI Memory panel [x] (done)
 
-If `ClaudeMemPath()` returns `ok=false`, render a dimmed placeholder with a one-line install hint. Never crash, never error-toast on startup.
+Files: `internal/ui/panels/layout.go`, `internal/ui/app.go`
+- Replaced placeholder with real data renderer
+- Shows duration, model, turns, truncated summary, file basenames, message count
+- Loads on tab switch to Memory (key 3)
+
+### Step 20 — Hook registration (`vir init`) [x] (done)
+
+File: `cmd/init.go`
+- Cobra command that registers PreToolUse, Stop, and SessionStart hooks
+- Merge-not-overwrite: preserves existing hooks from other tools
+- Idempotent: skips already-registered hooks
 
 ---
 

@@ -59,10 +59,12 @@ viridian/
 │   │   ├── panels/      ← individual panel components
 │   │   └── styles/      ← Lipgloss palette
 │   ├── hooks/           ← hook script generation
-│   ├── store/           ← SQLite reads/writes
-│   ├── tracker/         ← token estimation, cost math
-│   └── memory/          ← fact extraction
-├── hooks/               ← generated Claude Code hook files
+│   ├── store/           ← SQLite reads/writes (tool events + session memory)
+│   └── tracker/         ← token estimation, cost math
+├── hooks/               ← Claude Code hook scripts
+│   ├── pre_tool_use.py  ← PreToolUse: writes tool events to SQLite
+│   ├── stop.py          ← Stop: extracts session memory from transcript
+│   └── session_start.py ← SessionStart: injects memory as context
 ├── go.mod
 └── go.sum
 ```
@@ -87,7 +89,7 @@ Error         #f28b82   Soft coral
 - **Phase 1** — Foundation: animation + TUI shell (vir opens, lizard plays, styled empty panels)
 - **Phase 2** — Connect hooks → TUI live update (poll SQLite, update panels)
 - **Phase 3** — Core panels (stats, hot files, context breakdown)
-- **Phase 4** — Session memory / fact extraction
+- **Phase 4** ✓ — Session memory (Stop/SessionStart hooks, memory reader, TUI panel, vir init)
 - **Phase 5** — Wrapper mode + Glamour formatting fix
 - **Phase 6** — Multi-tool support (Aider, Gemini CLI, Codex CLI, Goose)
 
