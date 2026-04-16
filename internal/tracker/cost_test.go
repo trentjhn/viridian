@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/trentjhn/viridian/internal/store"
+	"github.com/trentjhn/viridian/internal/transcript"
 )
 
 func TestEstimate(t *testing.T) {
@@ -101,5 +102,66 @@ func TestEstimate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSummarizeTranscript(t *testing.T) {
+	turns := []transcript.Turn{
+		{Role: "user"},
+		{
+			Role:         "assistant",
+			Model:        "claude-opus-4-6",
+			InputTokens:  100,
+			OutputTokens: 50,
+			CacheRead:    800,
+			CacheCreate:  100,
+			TextContent:  "hello",
+		},
+		{
+			Role:         "assistant",
+			Model:        "claude-opus-4-6",
+			InputTokens:  200,
+			OutputTokens: 100,
+			CacheRead:    900,
+			CacheCreate:  0,
+			ToolNames:    []string{"Read"},
+		},
+		{
+			Role:         "assistant",
+			Model:        "claude-sonnet-4-6",
+			InputTokens:  150,
+			OutputTokens: 75,
+			CacheRead:    700,
+			CacheCreate:  50,
+			TextContent:  "world",
+		},
+	}
+
+	s := SummarizeTranscript(turns)
+	if !s.RealData {
+		t.Error("RealData should be true")
+	}
+	// Total = (100+50) + (200+100) + (150+75) = 675
+	if s.RealTokens != 675 {
+		t.Errorf("RealTokens = %d, want 675", s.RealTokens)
+	}
+	if s.Model != "claude-sonnet-4-6" {
+		t.Errorf("Model = %q, want claude-sonnet-4-6", s.Model)
+	}
+	if s.Turns != 3 {
+		t.Errorf("Turns = %d, want 3", s.Turns)
+	}
+	// Cache rate = (800+900+700) / (800+900+700 + 100+0+50 + 100+200+150)
+	// = 2400 / (2400 + 150 + 450) = 2400 / 3000 = 80.0
+	wantRate := 80.0
+	if s.CacheRate < wantRate-0.1 || s.CacheRate > wantRate+0.1 {
+		t.Errorf("CacheRate = %f, want ~%f", s.CacheRate, wantRate)
+	}
+}
+
+func TestSummarizeTranscriptEmpty(t *testing.T) {
+	s := SummarizeTranscript(nil)
+	if s.RealData {
+		t.Error("RealData should be false for nil turns")
 	}
 }
