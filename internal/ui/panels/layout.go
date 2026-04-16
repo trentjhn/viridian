@@ -29,14 +29,23 @@ type State struct {
 	SessionStart time.Time
 	Err          error
 
-	CurrentSession string
-	Stats          tracker.Summary
-	DiffIdx      int
-	DiffScroll   int
-	DiffFileView *FileView
-	ShellContent string
-	ShellFocused   bool
-	ShellExited    bool
+	CurrentSession  string
+	Stats           tracker.Summary
+	TranscriptStats tracker.Summary
+	DiffIdx         int
+	DiffScroll      int
+	DiffFileView    *FileView
+	ShellContent    string
+	ShellFocused    bool
+	ShellExited     bool
+
+	// Copy mode
+	CopyMode      bool
+	CopyBlocks    []string
+	CopyInput     string
+	CopyScroll    int
+	CopyFlash     string
+	CopyFlashTime time.Time
 }
 
 const innerPadH = 2
@@ -75,16 +84,25 @@ func Render(width, height int, state State) string {
 		contentW = 1
 	}
 
+	// Flash message in top bar (2-second display)
+	if state.CopyFlash != "" && time.Since(state.CopyFlashTime) < 2*time.Second {
+		top = flashTopBar(width, state.CopyFlash)
+	}
+
 	var body string
-	switch state.ActiveTab {
-	case TabStats:
-		body = statsTab(contentW, innerH, state)
-	case TabMemory:
-		body = memoryTab(contentW, innerH)
-	case TabDiffs:
-		body = renderDiffsTab(contentW, innerH, state.Events, state.DiffIdx, state.DiffScroll, state.DiffFileView)
-	default:
-		body = activityTab(contentW, innerH, state.Events)
+	if state.CopyMode {
+		body = copyModeTab(contentW, innerH, state)
+	} else {
+		switch state.ActiveTab {
+		case TabStats:
+			body = statsTab(contentW, innerH, state)
+		case TabMemory:
+			body = memoryTab(contentW, innerH)
+		case TabDiffs:
+			body = renderDiffsTab(contentW, innerH, state.Events, state.DiffIdx, state.DiffScroll, state.DiffFileView)
+		default:
+			body = activityTab(contentW, innerH, state.Events)
+		}
 	}
 
 	var mainBorder lipgloss.Border
@@ -194,14 +212,12 @@ func topBar(width int, state State) string {
 	}
 
 	tools := fmt.Sprintf("%d tools", len(state.Events))
-	cost := "—" // real pricing in Phase 3.5
 
 	sep := styles.Dim.Render("  ·  ")
 	left := styles.Primary.Render("viridian") + sep +
 		styles.Dim.Render("session "+sessionID) + sep +
 		styles.Dim.Render(elapsed) + sep +
-		styles.Dim.Render(tools) + sep +
-		styles.Dim.Render(cost)
+		styles.Dim.Render(tools)
 
 	// 1 char left pad to match the bottom strip's visual rhythm.
 	left = " " + left
@@ -364,32 +380,52 @@ func statsTab(innerW, innerH int, state State) string {
 	}
 	title := styles.Primary.Bold(true).Render("Stats")
 
-	totalCalls := "—"
-	if state.Stats.TotalCalls > 0 {
-		totalCalls = fmt.Sprintf("%d", state.Stats.TotalCalls)
+	ts := state.TranscriptStats
+	hs := state.Stats
+
+	model := "—"
+	if ts.Model != "" {
+		model = ts.Model
 	}
 
-	estTokens := "—"
-	if state.Stats.EstTokens > 0 {
-		estTokens = fmt.Sprintf("~%d", state.Stats.EstTokens)
+	totalCalls := "—"
+	if hs.TotalCalls > 0 {
+		totalCalls = fmt.Sprintf("%d", hs.TotalCalls)
+	}
+
+	tokens := "—"
+	if ts.RealData && ts.RealTokens > 0 {
+		tokens = formatNumber(ts.RealTokens)
+	} else if hs.EstTokens > 0 {
+		tokens = "~" + formatNumber(hs.EstTokens)
+	}
+
+	cacheRate := "—"
+	if ts.RealData && ts.CacheRate > 0 {
+		cacheRate = fmt.Sprintf("%.0f%%", ts.CacheRate)
 	}
 
 	topTool := "—"
-	if state.Stats.TopTool != "" {
-		topTool = state.Stats.TopTool
+	if hs.TopTool != "" {
+		topTool = hs.TopTool
+	}
+
+	turns := "—"
+	if ts.RealData && ts.Turns > 0 {
+		turns = fmt.Sprintf("%d", ts.Turns)
 	}
 
 	rows := []struct {
 		label string
 		value string
-		model bool // render value in primary mint instead of amber
+		model bool
 	}{
-		{"Model", "claude-opus-4-6", true},
+		{"Model", model, true},
 		{"Tool calls", totalCalls, false},
-		{"Est. tokens", estTokens, false},
+		{"Tokens", tokens, false},
+		{"Cache rate", cacheRate, false},
 		{"Top tool", topTool, true},
-		{"Cost", "—", false},
-		{"One-shot rate", "—", false},
+		{"Turns", turns, false},
 	}
 
 	lines := make([]string, 0, len(rows)+2)
@@ -398,7 +434,6 @@ func statsTab(innerW, innerH int, state State) string {
 		lines = append(lines, statRow(innerW, r.label, r.value, r.model))
 	}
 
-	// Truncate if we overflow the panel's inner height.
 	if len(lines) > innerH {
 		lines = lines[:innerH]
 	}
@@ -421,6 +456,81 @@ func statRow(innerW int, label, value string, isModel bool) string {
 		pad = 1
 	}
 	return l + strings.Repeat(" ", pad) + v
+}
+
+// formatNumber adds comma separators: 142847 → "142,847"
+func formatNumber(n int) string {
+	s := fmt.Sprintf("%d", n)
+	if len(s) <= 3 {
+		return s
+	}
+	var result []byte
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			result = append(result, ',')
+		}
+		result = append(result, byte(c))
+	}
+	return string(result)
+}
+
+// ─── copy mode tab ──────────────────────────────────────────────────────
+
+func copyModeTab(innerW, innerH int, state State) string {
+	title := styles.Amber.Bold(true).Render("COPY MODE")
+	help := styles.Dim.Render("enter: copy all · 2-3: range · 3: single · esc: cancel")
+
+	var inputLine string
+	if state.CopyInput != "" {
+		inputLine = styles.Primary.Render("Selection: ") + styles.Amber.Render(state.CopyInput)
+	}
+
+	var blockLines []string
+	for i, block := range state.CopyBlocks {
+		num := styles.Amber.Bold(true).Render(fmt.Sprintf("[%d]", i+1))
+		preview := truncateBlock(block, innerW-6)
+		blockLines = append(blockLines, num+" "+preview)
+		blockLines = append(blockLines, "")
+	}
+
+	lines := make([]string, 0, len(blockLines)+4)
+	lines = append(lines, title, "")
+	lines = append(lines, blockLines...)
+	if inputLine != "" {
+		lines = append(lines, inputLine)
+	}
+	lines = append(lines, "", help)
+
+	if state.CopyScroll > 0 && state.CopyScroll < len(lines) {
+		lines = lines[state.CopyScroll:]
+	}
+
+	if len(lines) > innerH {
+		lines = lines[:innerH]
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, lines...)
+}
+
+func truncateBlock(block string, maxW int) string {
+	_ = maxW
+	lines := strings.Split(block, "\n")
+	if len(lines) <= 3 {
+		return block
+	}
+	preview := strings.Join(lines[:3], "\n")
+	return preview + "\n" + styles.Dim.Render("...")
+}
+
+func flashTopBar(width int, msg string) string {
+	bar := " " + styles.Amber.Bold(true).Render(msg)
+	gap := width - lipgloss.Width(bar)
+	if gap < 0 {
+		gap = 0
+	}
+	return lipgloss.NewStyle().
+		Background(lipgloss.Color(styles.ColorPanel)).
+		Width(width).
+		Render(bar + strings.Repeat(" ", gap))
 }
 
 // ─── memory tab ──────────────────────────────────────────────────────────

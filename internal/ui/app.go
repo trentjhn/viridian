@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"fmt"
+	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -8,6 +11,7 @@ import (
 	"github.com/trentjhn/viridian/internal/pty"
 	"github.com/trentjhn/viridian/internal/store"
 	"github.com/trentjhn/viridian/internal/tracker"
+	"github.com/trentjhn/viridian/internal/transcript"
 	"github.com/trentjhn/viridian/internal/ui/panels"
 )
 
@@ -29,11 +33,24 @@ type AppModel struct {
 	diffScroll     int
 	shell          *pty.Shell
 	terminal       *pty.Terminal
-	shellFocused    bool
-	shellExited     bool
-	diffFileView    *panels.FileView
-	diffFilePath    string
+	shellFocused   bool
+	shellExited    bool
+	diffFileView   *panels.FileView
+	diffFilePath   string
 	diffNeedsCenter bool
+
+	// Transcript reader (JSONL)
+	transcriptReader *transcript.SessionReader
+	transcriptStats  tracker.Summary
+
+	// Copy mode
+	copyMode      bool
+	copyBlocks    []string
+	copyInput     string
+	copyScroll    int
+	previousTab   panels.Tab
+	copyFlash     string
+	copyFlashTime time.Time
 }
 
 func NewAppModel(width, height int) (AppModel, error) {
@@ -78,8 +95,6 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		shellCols := msg.Width - 2
 		m.terminal.Resize(shellCols, panels.ShellRows)
 		_ = m.shell.Resize(shellCols, panels.ShellRows)
-		// If the terminal is too small for the shell pane, force focus to tabs
-		// so the user isn't typing into an invisible shell.
 		if msg.Height-2-panels.ShellPaneH < 6 {
 			m.shellFocused = false
 		}
@@ -103,6 +118,36 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
+		// Copy mode input handling
+		if m.copyMode {
+			switch msg.String() {
+			case "esc":
+				m.copyMode = false
+				m.activeTab = m.previousTab
+			case "enter":
+				m.executeCopy()
+				m.copyMode = false
+				m.activeTab = m.previousTab
+			case "j", "down":
+				m.copyScroll += 3
+			case "k", "up":
+				m.copyScroll -= 3
+				if m.copyScroll < 0 {
+					m.copyScroll = 0
+				}
+			case "backspace":
+				if len(m.copyInput) > 0 {
+					m.copyInput = m.copyInput[:len(m.copyInput)-1]
+				}
+			default:
+				s := msg.String()
+				if len(s) == 1 && (s[0] >= '0' && s[0] <= '9' || s[0] == '-') {
+					m.copyInput += s
+				}
+			}
+			return m, nil
+		}
+
 		if m.shellFocused {
 			if b := keyToBytes(msg); b != nil {
 				_, _ = m.shell.Write(b)
@@ -114,6 +159,9 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			_ = m.shell.Close()
 			_ = m.watcher.Close()
+			if m.transcriptReader != nil {
+				_ = m.transcriptReader.Close()
+			}
 			return m, tea.Quit
 		case "1":
 			m.activeTab = panels.TabActivity
@@ -123,6 +171,28 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activeTab = panels.TabMemory
 		case "4":
 			m.activeTab = panels.TabDiffs
+		case "c":
+			if m.transcriptReader == nil {
+				return m, nil
+			}
+			latest := m.transcriptReader.LatestTextResponses(1)
+			if len(latest) == 0 {
+				m.copyFlash = "no responses to copy"
+				m.copyFlashTime = time.Now()
+				return m, nil
+			}
+			blocks := transcript.ParseBlocks(latest[0].TextContent)
+			if len(blocks) == 0 {
+				m.copyFlash = "no responses to copy"
+				m.copyFlashTime = time.Now()
+				return m, nil
+			}
+			m.copyMode = true
+			m.copyBlocks = blocks
+			m.copyInput = ""
+			m.copyScroll = 0
+			m.previousTab = m.activeTab
+			return m, nil
 		default:
 			if m.activeTab == panels.TabDiffs {
 				diffEvents := panels.FilterDiffEvents(m.events)
@@ -187,6 +257,21 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stats = tracker.Estimate(m.events)
 		m.currentSession, _ = store.CurrentSessionID()
 
+		// Start transcript reader for current session
+		var cmds []tea.Cmd
+		if m.currentSession != "" {
+			if path, err := transcript.DiscoverPath(m.currentSession); err == nil {
+				if tr, err := transcript.NewSessionReader(path); err == nil {
+					m.transcriptReader = tr
+					m.transcriptStats = tracker.SummarizeTranscript(tr.Turns())
+					cmds = append(cmds, waitForTranscript(tr))
+				}
+			}
+		}
+		if len(cmds) > 0 {
+			return m, tea.Batch(cmds...)
+		}
+
 	case dbChangedMsg:
 		return m, tea.Batch(fetchDelta(m.lastID), waitForChange(m.watcher))
 
@@ -195,7 +280,30 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.events = prepend(msg.events, m.events, maxEvents)
 			m.lastID = highestID(msg.events)
 			m.stats = tracker.Estimate(m.events)
-			m.currentSession, _ = store.CurrentSessionID()
+
+			newSession, _ := store.CurrentSessionID()
+			if newSession != m.currentSession && newSession != "" {
+				m.currentSession = newSession
+				if path, err := transcript.DiscoverPath(newSession); err == nil {
+					if m.transcriptReader != nil {
+						_ = m.transcriptReader.SwitchSession(path)
+						m.transcriptStats = tracker.SummarizeTranscript(m.transcriptReader.Turns())
+					} else {
+						// First time: session wasn't available at init
+						if tr, err := transcript.NewSessionReader(path); err == nil {
+							m.transcriptReader = tr
+							m.transcriptStats = tracker.SummarizeTranscript(tr.Turns())
+							return m, waitForTranscript(tr)
+						}
+					}
+				}
+			}
+		}
+
+	case transcriptChangedMsg:
+		if m.transcriptReader != nil {
+			m.transcriptStats = tracker.SummarizeTranscript(m.transcriptReader.Turns())
+			return m, waitForTranscript(m.transcriptReader)
 		}
 
 	case shellOutputMsg:
@@ -219,20 +327,91 @@ func (m AppModel) View() string {
 		shellContent = m.terminal.Render(shellCols, panels.ShellRows, m.shellFocused)
 	}
 	return panels.Render(m.width, m.height, panels.State{
-		ActiveTab:      m.activeTab,
-		Events:         m.events,
-		SessionStart:   m.sessionStart,
-		Err:            m.err,
-		CurrentSession: m.currentSession,
-		Stats:          m.stats,
-		DiffIdx:        m.diffIdx,
-		DiffScroll:     m.diffScroll,
-		DiffFileView:   m.diffFileView,
-		ShellContent:   shellContent,
-		ShellFocused:   m.shellFocused,
-		ShellExited:    m.shellExited,
+		ActiveTab:       m.activeTab,
+		Events:          m.events,
+		SessionStart:    m.sessionStart,
+		Err:             m.err,
+		CurrentSession:  m.currentSession,
+		Stats:           m.stats,
+		TranscriptStats: m.transcriptStats,
+		DiffIdx:         m.diffIdx,
+		DiffScroll:      m.diffScroll,
+		DiffFileView:    m.diffFileView,
+		ShellContent:    shellContent,
+		ShellFocused:    m.shellFocused,
+		ShellExited:     m.shellExited,
+		CopyMode:        m.copyMode,
+		CopyBlocks:      m.copyBlocks,
+		CopyInput:       m.copyInput,
+		CopyScroll:      m.copyScroll,
+		CopyFlash:       m.copyFlash,
+		CopyFlashTime:   m.copyFlashTime,
 	})
 }
+
+// ─── copy helpers ────────────────────────────────────────────────────
+
+func (m *AppModel) executeCopy() {
+	if len(m.copyBlocks) == 0 {
+		return
+	}
+
+	var selected []string
+	if m.copyInput == "" {
+		selected = m.copyBlocks
+	} else {
+		selected = selectBlocks(m.copyBlocks, m.copyInput)
+	}
+
+	if len(selected) == 0 {
+		m.copyFlash = "invalid selection"
+		m.copyFlashTime = time.Now()
+		return
+	}
+
+	text := strings.Join(selected, "\n\n")
+	cmd := exec.Command("pbcopy")
+	cmd.Stdin = strings.NewReader(text)
+	if err := cmd.Run(); err != nil {
+		m.copyFlash = "clipboard error"
+		m.copyFlashTime = time.Now()
+		return
+	}
+
+	m.copyFlash = fmt.Sprintf("copied %d chars to clipboard", len(text))
+	m.copyFlashTime = time.Now()
+}
+
+func selectBlocks(blocks []string, input string) []string {
+	input = strings.TrimSpace(input)
+	var result []string
+
+	if strings.Contains(input, "-") {
+		parts := strings.SplitN(input, "-", 2)
+		start, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+		end, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if err1 != nil || err2 != nil {
+			return nil
+		}
+		for i := start; i <= end && i <= len(blocks); i++ {
+			if i >= 1 {
+				result = append(result, blocks[i-1])
+			}
+		}
+		return result
+	}
+
+	n, err := strconv.Atoi(input)
+	if err != nil {
+		return nil
+	}
+	if n >= 1 && n <= len(blocks) {
+		return []string{blocks[n-1]}
+	}
+	return nil
+}
+
+// ─── diff helpers ────────────────────────────────────────────────────
 
 func (m *AppModel) ensureDiffFileView() {
 	diffEvents := panels.FilterDiffEvents(m.events)
@@ -249,9 +428,6 @@ func (m *AppModel) ensureDiffFileView() {
 	m.diffFilePath = filePath
 }
 
-// applyCenterScroll computes a centered scroll offset when the centering
-// flag is set, then clears the flag. Called in Update() so the offset is
-// baked into diffScroll before View() runs.
 func (m *AppModel) applyCenterScroll() {
 	if !m.diffNeedsCenter {
 		return
@@ -269,8 +445,6 @@ func (m *AppModel) applyCenterScroll() {
 	if anchor <= 0 {
 		return
 	}
-	// Approximate viewport: height minus top/tab strips (2), main border (2),
-	// nav bar (1), and shell pane.
 	bodyH := m.height - 5 - panels.ShellPaneH
 	if bodyH < 1 {
 		bodyH = 1
@@ -286,6 +460,7 @@ func (m *AppModel) applyCenterScroll() {
 type initialEventsMsg struct{ events []store.Event }
 type deltaEventsMsg struct{ events []store.Event }
 type dbChangedMsg struct{}
+type transcriptChangedMsg struct{}
 type shellOutputMsg struct{}
 type shellDoneMsg struct{}
 type errMsg struct{ err error }
@@ -322,6 +497,16 @@ func waitForChange(w *store.Watcher) tea.Cmd {
 	}
 }
 
+func waitForTranscript(r *transcript.SessionReader) tea.Cmd {
+	return func() tea.Msg {
+		_, ok := <-r.Changes()
+		if !ok {
+			return nil
+		}
+		return transcriptChangedMsg{}
+	}
+}
+
 func waitForShellOutput(s *pty.Shell) tea.Cmd {
 	return func() tea.Msg {
 		_, ok := <-s.Output()
@@ -354,8 +539,6 @@ func prepend(newer, existing []store.Event, limit int) []store.Event {
 	return combined
 }
 
-// keyToBytes translates a BubbleTea KeyMsg into raw bytes suitable for
-// writing to the PTY. Returns nil for keys that have no byte representation.
 func keyToBytes(msg tea.KeyMsg) []byte {
 	if msg.Type == tea.KeyRunes {
 		return []byte(string(msg.Runes))
@@ -392,7 +575,6 @@ func keyToBytes(msg tea.KeyMsg) []byte {
 	case tea.KeyShiftTab:
 		return []byte("\x1b[Z")
 	}
-	// Ctrl+letter: extract from string representation.
 	s := msg.String()
 	if strings.HasPrefix(s, "ctrl+") && len(s) == 6 {
 		ch := s[5]
