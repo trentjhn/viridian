@@ -57,7 +57,7 @@ type State struct {
 const innerPadH = 2
 
 // ShellPaneH is the total height of the shell pane (including border).
-const ShellPaneH = 12
+const ShellPaneH = 16
 
 // ShellRows is the inner row count of the shell pane (excluding border).
 const ShellRows = ShellPaneH - 2
