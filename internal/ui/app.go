@@ -37,6 +37,7 @@ type AppModel struct {
 	terminal       *pty.Terminal
 	shellFocused   bool
 	shellExited    bool
+	shellScroll    int // 0 = live view, >0 = lines scrolled up from bottom
 	diffFileView   *panels.FileView
 	diffFilePath   string
 	diffNeedsCenter bool
@@ -161,6 +162,23 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.shellFocused {
+			switch msg.Type {
+			case tea.KeyShiftUp:
+				m.shellScroll += 3
+				return m, nil
+			case tea.KeyShiftDown:
+				m.shellScroll -= 3
+				if m.shellScroll < 0 {
+					m.shellScroll = 0
+				}
+				return m, nil
+			}
+
+			// Regular keys snap back to live and forward to PTY
+			if m.shellScroll > 0 && msg.Type == tea.KeyRunes {
+				m.shellScroll = 0
+			}
+
 			if b := keyToBytes(msg); b != nil {
 				_, _ = m.shell.Write(b)
 			}
@@ -253,6 +271,18 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.shellFocused {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.shellScroll += 3
+			case tea.MouseButtonWheelDown:
+				m.shellScroll -= 3
+				if m.shellScroll < 0 {
+					m.shellScroll = 0
+				}
+			}
+			return m, nil
+		}
 		if !m.shellFocused && m.activeTab == panels.TabDiffs {
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
@@ -338,7 +368,18 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m AppModel) View() string {
 	shellCols := m.width - 2
 	var shellContent string
-	if m.terminal != nil {
+	var shellTotalLines int
+	if m.shellScroll > 0 && m.terminal != nil {
+		shellContent, shellTotalLines = m.terminal.ScrollRender(shellCols, panels.ShellRows, m.shellScroll)
+		// Clamp scroll to actual content
+		maxScroll := shellTotalLines - panels.ShellRows
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		if m.shellScroll > maxScroll {
+			m.shellScroll = maxScroll
+		}
+	} else if m.terminal != nil {
 		shellContent = m.terminal.Render(shellCols, panels.ShellRows, m.shellFocused)
 	}
 	return panels.Render(m.width, m.height, panels.State{
@@ -353,8 +394,10 @@ func (m AppModel) View() string {
 		DiffScroll:      m.diffScroll,
 		DiffFileView:    m.diffFileView,
 		ShellContent:    shellContent,
-		ShellFocused:    m.shellFocused,
-		ShellExited:     m.shellExited,
+		ShellFocused:      m.shellFocused,
+		ShellExited:       m.shellExited,
+		ShellScrollOffset: m.shellScroll,
+		ShellTotalLines:   shellTotalLines,
 		CopyMode:        m.copyMode,
 		CopyBlocks:      m.copyBlocks,
 		CopyInput:       m.copyInput,
