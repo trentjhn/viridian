@@ -37,9 +37,11 @@ type State struct {
 	DiffIdx         int
 	DiffScroll      int
 	DiffFileView    *FileView
-	ShellContent    string
-	ShellFocused    bool
-	ShellExited     bool
+	ShellContent      string
+	ShellFocused      bool
+	ShellExited       bool
+	ShellScrollOffset int
+	ShellTotalLines   int
 
 	// Memory
 	Memories []store.SessionMemory
@@ -138,7 +140,7 @@ func Render(width, height int, state State) string {
 	if !showShell {
 		frame = lipgloss.JoinVertical(lipgloss.Left, top, tabs, main)
 	} else {
-		shell := renderShellPane(width, ShellPaneH, state.ShellContent, state.ShellFocused, state.ShellExited)
+		shell := renderShellPane(width, ShellPaneH, state.ShellContent, state.ShellFocused, state.ShellExited, state.ShellScrollOffset, state.ShellTotalLines)
 		frame = lipgloss.JoinVertical(lipgloss.Left, top, tabs, main, shell)
 	}
 
