@@ -1,11 +1,14 @@
 package panels
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/charmbracelet/lipgloss"
 	"github.com/trentjhn/viridian/internal/ui/styles"
 )
 
-func renderShellPane(width, height int, content string, focused bool, exited bool) string {
+func renderShellPane(width, height int, content string, focused bool, exited bool, scrollOffset, totalLines int) string {
 	if exited {
 		innerH := height - 2
 		innerW := width - 2
@@ -49,6 +52,20 @@ func renderShellPane(width, height int, content string, focused bool, exited boo
 	}
 	if innerW < 1 {
 		innerW = 1
+	}
+
+	if scrollOffset > 0 {
+		indicator := lipgloss.NewStyle().
+			Foreground(lipgloss.Color(styles.ColorDim)).
+			Background(lipgloss.Color(bg)).
+			Render(fmt.Sprintf("  ↑ %d lines above · scroll down to return", scrollOffset))
+
+		// Prepend indicator to content (replaces first line)
+		lines := strings.Split(content, "\n")
+		if len(lines) > 0 {
+			lines[0] = indicator
+			content = strings.Join(lines, "\n")
+		}
 	}
 
 	return lipgloss.NewStyle().
