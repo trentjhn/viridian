@@ -21,8 +21,9 @@ const (
 const defaultFGColor = 1 << 24 // vt10x sentinel for "no explicit foreground"
 
 type Terminal struct {
-	mu sync.Mutex
-	vt vt10x.Terminal
+	mu      sync.Mutex
+	vt      vt10x.Terminal
+	capture []byte
 }
 
 func NewTerminal(cols, rows int) *Terminal {
@@ -34,6 +35,7 @@ func NewTerminal(cols, rows int) *Terminal {
 func (t *Terminal) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.capture = append(t.capture, p...)
 	return t.vt.Write(p)
 }
 
