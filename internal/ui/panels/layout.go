@@ -2,6 +2,7 @@
 package panels
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,7 @@ type State struct {
 
 	// Memory
 	Memories []store.SessionMemory
+	CWD      string
 
 	// Copy mode
 	CopyMode      bool
@@ -103,9 +105,9 @@ func Render(width, height int, state State) string {
 		case TabMemory:
 			body = memoryTab(contentW, innerH, state.Memories)
 		case TabDiffs:
-			body = renderDiffsTab(contentW, innerH, state.Events, state.DiffIdx, state.DiffScroll, state.DiffFileView)
+			body = renderDiffsTab(contentW, innerH, state.Events, state.DiffIdx, state.DiffScroll, state.DiffFileView, state.CWD)
 		default:
-			body = activityTab(contentW, innerH, state.Events)
+			body = activityTab(contentW, innerH, filterEventsByCWD(state.Events, state.CWD))
 		}
 	}
 
@@ -372,6 +374,47 @@ func colorTool(name string) string {
 	default:
 		return styles.Primary.Render(name)
 	}
+}
+
+// filterEventsByCWD returns only events whose file paths are under the given
+// directory. Events without a file path (e.g. Bash) are included by default.
+func filterEventsByCWD(events []store.Event, cwd string) []store.Event {
+	if cwd == "" {
+		return events
+	}
+	var result []store.Event
+	for _, e := range events {
+		fp := extractFilePath(e.InputJSON)
+		if fp == "" || isUnderCWD(fp, cwd) {
+			result = append(result, e)
+		}
+	}
+	return result
+}
+
+func extractFilePath(inputJSON string) string {
+	if inputJSON == "" {
+		return ""
+	}
+	var input struct {
+		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(inputJSON), &input); err != nil {
+		return ""
+	}
+	if input.FilePath != "" {
+		return input.FilePath
+	}
+	return input.Path
+}
+
+func isUnderCWD(filePath, cwd string) bool {
+	rel, err := filepath.Rel(cwd, filePath)
+	if err != nil {
+		return false
+	}
+	return !strings.HasPrefix(rel, "..")
 }
 
 // ─── stats tab ───────────────────────────────────────────────────────────

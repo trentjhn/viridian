@@ -48,6 +48,7 @@ type AppModel struct {
 	// Memory
 	memories []store.SessionMemory
 	project  string
+	cwd      string
 
 	// Copy mode
 	copyMode      bool
@@ -86,6 +87,7 @@ func NewAppModel(width, height int) (AppModel, error) {
 		terminal:     term,
 		shellFocused: true,
 		project:      project,
+		cwd:          cwd,
 	}, nil
 }
 
@@ -208,7 +210,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		default:
 			if m.activeTab == panels.TabDiffs {
-				diffEvents := panels.FilterDiffEvents(m.events)
+				diffEvents := panels.FilterDiffEvents(m.events, m.cwd)
 				maxIdx := len(diffEvents) - 1
 				switch msg.String() {
 				case "h", "left":
@@ -358,6 +360,7 @@ func (m AppModel) View() string {
 		CopyInput:       m.copyInput,
 		CopyScroll:      m.copyScroll,
 		Memories:        m.memories,
+		CWD:             m.cwd,
 		CopyFlash:       m.copyFlash,
 		CopyFlashTime:   m.copyFlashTime,
 	})
@@ -428,7 +431,7 @@ func selectBlocks(blocks []string, input string) []string {
 // ─── diff helpers ────────────────────────────────────────────────────
 
 func (m *AppModel) ensureDiffFileView() {
-	diffEvents := panels.FilterDiffEvents(m.events)
+	diffEvents := panels.FilterDiffEvents(m.events, m.cwd)
 	if len(diffEvents) == 0 || m.diffIdx >= len(diffEvents) {
 		return
 	}
@@ -451,7 +454,7 @@ func (m *AppModel) applyCenterScroll() {
 	if m.diffFileView == nil || m.diffFileView.Err != nil {
 		return
 	}
-	diffEvents := panels.FilterDiffEvents(m.events)
+	diffEvents := panels.FilterDiffEvents(m.events, m.cwd)
 	if m.diffIdx >= len(diffEvents) {
 		return
 	}
