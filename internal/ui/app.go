@@ -165,6 +165,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch msg.Type {
 			case tea.KeyShiftUp:
 				m.shellScroll += 3
+				m.clampShellScroll()
 				return m, nil
 			case tea.KeyShiftDown:
 				m.shellScroll -= 3
@@ -174,12 +175,12 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
-			// Regular keys snap back to live and forward to PTY
-			if m.shellScroll > 0 && msg.Type == tea.KeyRunes {
-				m.shellScroll = 0
-			}
-
-			if b := keyToBytes(msg); b != nil {
+			// Any key forwarded to PTY snaps back to live view
+			b := keyToBytes(msg)
+			if b != nil {
+				if m.shellScroll > 0 {
+					m.shellScroll = 0
+				}
 				_, _ = m.shell.Write(b)
 			}
 			return m, nil
@@ -275,6 +276,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
 				m.shellScroll += 3
+				m.clampShellScroll()
 			case tea.MouseButtonWheelDown:
 				m.shellScroll -= 3
 				if m.shellScroll < 0 {
@@ -371,14 +373,6 @@ func (m AppModel) View() string {
 	var shellTotalLines int
 	if m.shellScroll > 0 && m.terminal != nil {
 		shellContent, shellTotalLines = m.terminal.ScrollRender(shellCols, panels.ShellRows, m.shellScroll)
-		// Clamp scroll to actual content
-		maxScroll := shellTotalLines - panels.ShellRows
-		if maxScroll < 0 {
-			maxScroll = 0
-		}
-		if m.shellScroll > maxScroll {
-			m.shellScroll = maxScroll
-		}
 	} else if m.terminal != nil {
 		shellContent = m.terminal.Render(shellCols, panels.ShellRows, m.shellFocused)
 	}
@@ -469,6 +463,25 @@ func selectBlocks(blocks []string, input string) []string {
 		return []string{blocks[n-1]}
 	}
 	return nil
+}
+
+// ─── shell scroll helpers ───────────────────────────────────────────
+
+// clampShellScroll caps shellScroll to the actual content height.
+// Must be called in Update(), never in View() (value receiver).
+func (m *AppModel) clampShellScroll() {
+	if m.terminal == nil || m.shellScroll <= 0 {
+		return
+	}
+	shellCols := m.width - 2
+	_, totalLines := m.terminal.ScrollRender(shellCols, panels.ShellRows, m.shellScroll)
+	maxScroll := totalLines - panels.ShellRows
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.shellScroll > maxScroll {
+		m.shellScroll = maxScroll
+	}
 }
 
 // ─── diff helpers ────────────────────────────────────────────────────
