@@ -17,11 +17,15 @@ type DiffEvent struct {
 }
 
 // FilterDiffEvents returns only events that contain edit payloads.
-func FilterDiffEvents(events []store.Event) []DiffEvent {
+// If cwd is non-empty, only events with file paths under that directory are included.
+func FilterDiffEvents(events []store.Event, cwd string) []DiffEvent {
 	var result []DiffEvent
 	for _, e := range events {
 		payloads, err := diff.Extract(e)
 		if err != nil || len(payloads) == 0 {
+			continue
+		}
+		if cwd != "" && !isUnderCWD(payloads[0].FilePath, cwd) {
 			continue
 		}
 		result = append(result, DiffEvent{Event: e, Payloads: payloads})
@@ -29,16 +33,17 @@ func FilterDiffEvents(events []store.Event) []DiffEvent {
 	return result
 }
 
+
 // renderDiffsTab renders the full-file viewer with change highlighting.
 // Falls back to unified diff hunk if the file can't be read.
 // Centering is handled by app.go's applyCenterScroll — scrollOffset
 // arrives pre-centered when needed.
-func renderDiffsTab(innerW, innerH int, events []store.Event, selectedIdx, scrollOffset int, fv *FileView) string {
+func renderDiffsTab(innerW, innerH int, events []store.Event, selectedIdx, scrollOffset int, fv *FileView, cwd string) string {
 	if innerH < 1 {
 		return ""
 	}
 
-	diffEvents := FilterDiffEvents(events)
+	diffEvents := FilterDiffEvents(events, cwd)
 	if len(diffEvents) == 0 {
 		return emptyDiffsState(innerW, innerH)
 	}
