@@ -37,6 +37,9 @@ type AppModel struct {
 	terminal       *pty.Terminal
 	shellFocused   bool
 	shellExited    bool
+	shellScroll    int // 0 = live view, >0 = lines scrolled up from bottom
+	shellPaneH     int // total height including border (dynamic)
+	shellRows      int // inner rows excluding border (dynamic)
 	diffFileView   *panels.FileView
 	diffFilePath   string
 	diffNeedsCenter bool
@@ -66,9 +69,12 @@ func NewAppModel(width, height int) (AppModel, error) {
 		return AppModel{}, err
 	}
 
+	// Shell starts focused → gets 70% of space
+	paneH, rows := panels.ShellDimensions(true, height)
+
 	shellCols := width - 2
-	term := pty.NewTerminal(shellCols, panels.ShellRows)
-	shell, err := pty.Start(shellCols, panels.ShellRows, term)
+	term := pty.NewTerminal(shellCols, rows)
+	shell, err := pty.Start(shellCols, rows, term)
 	if err != nil {
 		_ = w.Close()
 		return AppModel{}, err
@@ -86,6 +92,8 @@ func NewAppModel(width, height int) (AppModel, error) {
 		shell:        shell,
 		terminal:     term,
 		shellFocused: true,
+		shellPaneH:   paneH,
+		shellRows:    rows,
 		project:      project,
 		cwd:          cwd,
 	}, nil
@@ -104,19 +112,18 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.shellPaneH, m.shellRows = panels.ShellDimensions(m.shellFocused, msg.Height)
 		shellCols := msg.Width - 2
-		m.terminal.Resize(shellCols, panels.ShellRows)
-		_ = m.shell.Resize(shellCols, panels.ShellRows)
-		if msg.Height-2-panels.ShellPaneH < 6 {
-			m.shellFocused = false
-		}
+		m.terminal.Resize(shellCols, m.shellRows)
+		_ = m.shell.Resize(shellCols, m.shellRows)
 
 	case tea.KeyMsg:
 		if msg.Type == tea.KeyCtrlS {
 			if m.shellExited {
+				m.shellPaneH, m.shellRows = panels.ShellDimensions(true, m.height)
 				shellCols := m.width - 2
-				term := pty.NewTerminal(shellCols, panels.ShellRows)
-				shell, err := pty.Start(shellCols, panels.ShellRows, term)
+				term := pty.NewTerminal(shellCols, m.shellRows)
+				shell, err := pty.Start(shellCols, m.shellRows, term)
 				if err == nil {
 					m.shell = shell
 					m.terminal = term
@@ -127,6 +134,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.shellFocused = !m.shellFocused
+			m.shellPaneH, m.shellRows = panels.ShellDimensions(m.shellFocused, m.height)
+			shellCols := m.width - 2
+			m.terminal.Resize(shellCols, m.shellRows)
+			_ = m.shell.Resize(shellCols, m.shellRows)
 			return m, nil
 		}
 
@@ -161,7 +172,25 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.shellFocused {
-			if b := keyToBytes(msg); b != nil {
+			switch msg.Type {
+			case tea.KeyShiftUp:
+				m.shellScroll += 3
+				m.clampShellScroll()
+				return m, nil
+			case tea.KeyShiftDown:
+				m.shellScroll -= 3
+				if m.shellScroll < 0 {
+					m.shellScroll = 0
+				}
+				return m, nil
+			}
+
+			// Any key forwarded to PTY snaps back to live view
+			b := keyToBytes(msg)
+			if b != nil {
+				if m.shellScroll > 0 {
+					m.shellScroll = 0
+				}
 				_, _ = m.shell.Write(b)
 			}
 			return m, nil
@@ -245,11 +274,24 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-			shellTop := m.height - panels.ShellPaneH
+			shellTop := m.height - m.shellPaneH
 			if msg.Y >= shellTop {
 				m.shellFocused = true
 			} else {
 				m.shellFocused = false
+			}
+			return m, nil
+		}
+		if m.shellFocused {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.shellScroll += 3
+				m.clampShellScroll()
+			case tea.MouseButtonWheelDown:
+				m.shellScroll -= 3
+				if m.shellScroll < 0 {
+					m.shellScroll = 0
+				}
 			}
 			return m, nil
 		}
@@ -338,8 +380,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m AppModel) View() string {
 	shellCols := m.width - 2
 	var shellContent string
-	if m.terminal != nil {
-		shellContent = m.terminal.Render(shellCols, panels.ShellRows, m.shellFocused)
+	var shellTotalLines int
+	if m.shellScroll > 0 && m.terminal != nil {
+		shellContent, shellTotalLines = m.terminal.ScrollRender(shellCols, m.shellRows, m.shellScroll)
+	} else if m.terminal != nil {
+		shellContent = m.terminal.Render(shellCols, m.shellRows, m.shellFocused)
 	}
 	return panels.Render(m.width, m.height, panels.State{
 		ActiveTab:       m.activeTab,
@@ -353,8 +398,12 @@ func (m AppModel) View() string {
 		DiffScroll:      m.diffScroll,
 		DiffFileView:    m.diffFileView,
 		ShellContent:    shellContent,
-		ShellFocused:    m.shellFocused,
-		ShellExited:     m.shellExited,
+		ShellFocused:      m.shellFocused,
+		ShellExited:       m.shellExited,
+		ShellPaneH:        m.shellPaneH,
+		ShellRows:         m.shellRows,
+		ShellScrollOffset: m.shellScroll,
+		ShellTotalLines:   shellTotalLines,
 		CopyMode:        m.copyMode,
 		CopyBlocks:      m.copyBlocks,
 		CopyInput:       m.copyInput,
@@ -428,6 +477,25 @@ func selectBlocks(blocks []string, input string) []string {
 	return nil
 }
 
+// ─── shell scroll helpers ───────────────────────────────────────────
+
+// clampShellScroll caps shellScroll to the actual content height.
+// Must be called in Update(), never in View() (value receiver).
+func (m *AppModel) clampShellScroll() {
+	if m.terminal == nil || m.shellScroll <= 0 {
+		return
+	}
+	shellCols := m.width - 2
+	_, totalLines := m.terminal.ScrollRender(shellCols, m.shellRows, m.shellScroll)
+	maxScroll := totalLines - m.shellRows
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.shellScroll > maxScroll {
+		m.shellScroll = maxScroll
+	}
+}
+
 // ─── diff helpers ────────────────────────────────────────────────────
 
 func (m *AppModel) ensureDiffFileView() {
@@ -462,7 +530,7 @@ func (m *AppModel) applyCenterScroll() {
 	if anchor <= 0 {
 		return
 	}
-	bodyH := m.height - 5 - panels.ShellPaneH
+	bodyH := m.height - 5 - m.shellPaneH
 	if bodyH < 1 {
 		bodyH = 1
 	}

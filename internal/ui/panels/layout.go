@@ -37,9 +37,13 @@ type State struct {
 	DiffIdx         int
 	DiffScroll      int
 	DiffFileView    *FileView
-	ShellContent    string
-	ShellFocused    bool
-	ShellExited     bool
+	ShellContent      string
+	ShellFocused      bool
+	ShellExited       bool
+	ShellPaneH        int
+	ShellRows         int
+	ShellScrollOffset int
+	ShellTotalLines   int
 
 	// Memory
 	Memories []store.SessionMemory
@@ -56,11 +60,31 @@ type State struct {
 
 const innerPadH = 2
 
-// ShellPaneH is the total height of the shell pane (including border).
-const ShellPaneH = 12
-
-// ShellRows is the inner row count of the shell pane (excluding border).
-const ShellRows = ShellPaneH - 2
+// ShellDimensions computes the shell pane height based on focus state.
+// When the shell is focused, it gets ~70% of available space.
+// When panels are focused, the shell gets ~30%.
+func ShellDimensions(focused bool, totalHeight int) (paneH, rows int) {
+	chrome := 2 // top bar + tab strip
+	available := totalHeight - chrome
+	if focused {
+		paneH = available * 70 / 100
+	} else {
+		paneH = available * 30 / 100
+	}
+	// Minimums: shell needs at least 8 (prompt + status), panels need at least 6
+	if paneH < 8 {
+		paneH = 8
+	}
+	maxShell := available - 6
+	if paneH > maxShell {
+		paneH = maxShell
+	}
+	rows = paneH - 2
+	if rows < 1 {
+		rows = 1
+	}
+	return
+}
 
 // Render composes the full frame: top strip, tab strip, main panel, shell pane.
 func Render(width, height int, state State) string {
@@ -74,7 +98,12 @@ func Render(width, height int, state State) string {
 	topH := lipgloss.Height(top)
 	tabH := lipgloss.Height(tabs)
 
-	mainH := height - topH - tabH - ShellPaneH
+	shellPaneH := state.ShellPaneH
+	if shellPaneH < 8 {
+		shellPaneH = 8
+	}
+
+	mainH := height - topH - tabH - shellPaneH
 	showShell := mainH >= 6
 	if !showShell {
 		mainH = height - topH - tabH
@@ -138,7 +167,7 @@ func Render(width, height int, state State) string {
 	if !showShell {
 		frame = lipgloss.JoinVertical(lipgloss.Left, top, tabs, main)
 	} else {
-		shell := renderShellPane(width, ShellPaneH, state.ShellContent, state.ShellFocused, state.ShellExited)
+		shell := renderShellPane(width, shellPaneH, state.ShellContent, state.ShellFocused, state.ShellExited, state.ShellScrollOffset, state.ShellTotalLines)
 		frame = lipgloss.JoinVertical(lipgloss.Left, top, tabs, main, shell)
 	}
 
