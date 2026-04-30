@@ -49,6 +49,7 @@ viridian/
 ├── cmd/
 │   ├── root.go          ← Cobra entry
 │   ├── watch.go         ← vir watch (opens TUI)
+│   ├── copy.go          ← vir copy (clipboard from transcript)
 │   ├── gain.go          ← vir gain (stats summary)
 │   ├── init.go          ← vir init (installs hooks)
 │   └── session.go       ← vir session (current info)
@@ -59,12 +60,16 @@ viridian/
 │   │   ├── panels/      ← individual panel components
 │   │   └── styles/      ← Lipgloss palette
 │   ├── hooks/           ← hook script generation
+│   ├── pty/             ← embedded shell (PTY + vt10x terminal)
 │   ├── store/           ← SQLite reads/writes (tool events + session memory)
-│   └── tracker/         ← token estimation, cost math
+│   ├── tracker/         ← token estimation, cost math
+│   └── transcript/      ← JSONL transcript reader
 ├── hooks/               ← Claude Code hook scripts
 │   ├── pre_tool_use.py  ← PreToolUse: writes tool events to SQLite
 │   ├── stop.py          ← Stop: extracts session memory from transcript
 │   └── session_start.py ← SessionStart: injects memory as context
+├── .claude/agents/      ← project-specific agent definitions (see below)
+├── docs/plans/          ← design docs and implementation plans
 ├── go.mod
 └── go.sum
 ```
@@ -132,8 +137,33 @@ in `Update()`, not `View()`. View runs on a copy of the model, so mutations
 are silently lost. If a flag appears "sticky" across renders, this is why.
 See `applyCenterScroll()` in `internal/ui/app.go` for the pattern.
 
+## Development Workflow
+
+Follow this workflow for feature work. Read `.claude/agents/` at session start.
+
+1. **Brainstorm** (skill: `brainstorming`) → clarify, propose approaches, design doc
+2. **Plan** (skill: `planning`) → implementation plan with TDD steps
+3. **Execute** (skill: `executing-plans`) → dispatch agents per task
+4. **Review** → code-reviewer + go-reviewer agents at checkpoints
+5. **Docs** → doc-updater agent updates PLAN.md, CLAUDE.md
+
+### Agent Fleet (.claude/agents/)
+
+| Agent                | Model  | When                                   |
+|----------------------|--------|----------------------------------------|
+| scout                | sonnet | Before touching unfamiliar code        |
+| tdd-guide            | sonnet | Tasks with testable code               |
+| build-error-resolver | sonnet | When `go build` fails                  |
+| code-reviewer        | sonnet | After implementation checkpoints       |
+| go-reviewer          | sonnet | After Go code changes (concurrency, idioms) |
+| doc-updater          | haiku  | After feature lands                    |
+| planner              | opus   | Complex feature decomposition          |
+
+Always check `.claude/agents/` during context exploration — agents may be
+added or updated between sessions.
+
 ## Session Continuity
 
 Session handoffs live in `.sessions/` at the repo root.
-Latest handoff: `.sessions/handoff-2026-04-16-night.md`
-GitHub: `trentjhn/viridian` (create this — repo not yet on remote)
+Latest handoff: `.sessions/handoff-2026-04-16-late-night.md`
+GitHub: `trentjhn/viridian` — https://github.com/trentjhn/viridian
