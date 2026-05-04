@@ -1,3 +1,14 @@
+```
+                       )/_
+             _.--..---"-,--c_
+        \L..'           ._O__)_
+,-.     _.+  _  \..--( /           a:f
+  `\.-''__.-' \ (     \_
+    `'''       `\__   /\
+                ')
+```
+<sub><i>lizard art by Andreas Freise via <a href="https://www.asciiart.eu/animals/reptiles/lizards">asciiart.eu</a></i></sub>
+
 # viridian
 
 Session intelligence TUI for Claude Code. Watches your AI coding sessions in real time — tool calls, token spend, session memory, diffs.
